@@ -1,38 +1,49 @@
-// MADE OF US: live flow simulation
-// Put this file in the project root and run it with Node 18+. No npm install needed.
+// MADE OF US: end-to-end test + live demo of the whole activity
+// Plays every stage with simulated people against a live backend while you watch the LED,
+// the console and (optionally) your own phone. Each step prints PASS or FAIL.
+//
+// Put this file in the project root. Node 18+, no npm install needed.
 //
 // PowerShell:
 //   $env:BACKEND_URL="https://made-of-us.onrender.com"
 //   $env:ADMIN_PASSWORD="your-password"
-//   node simulate.js 50 --reset
+//   node simulate.js 500 --reset
 //
-// Open the LED view (?view=led) and the console (?view=console) before running.
+// Open the LED (?view=led) and the console (?view=console) before running.
 //
 // Flags:
-//   <number>     how many people (default 50)
-//   --reset      wipe everyone first so the counter starts at 0
-//   --fast       run the whole flow about 4x faster
-//   --keep-open  leave join open at the end
+//   <number>    how many people (default 500)
+//   --reset     wipe everyone first (recommended)
+//   --fast      run about 4x faster (about 3 minutes instead of 12)
+//   --no-final  stop after Round B (do not run Final Unlock, manifesto and launch)
 
 const args = process.argv.slice(2);
-const COUNT = Number(args.find((a) => /^\d+$/.test(a)) || 50);
+const COUNT = Number(args.find((a) => /^\d+$/.test(a)) || 500);
 const RESET = args.includes('--reset');
 const FAST = args.includes('--fast');
-const KEEP_OPEN = args.includes('--keep-open');
+const NO_FINAL = args.includes('--no-final');
 const BASE = (process.env.BACKEND_URL || 'http://localhost:4000').replace(/\/$/, '');
 const ADMIN = process.env.ADMIN_PASSWORD || 'carnelian';
 const SPEED = FAST ? 0.25 : 1;
-const SELFIE_RATIO = 0.85;
+const MAX_PARALLEL = Number(process.env.MAX_PARALLEL || 40);
 
 const FIRST = ['Sana', 'Ali', 'Ayesha', 'Hamza', 'Fatima', 'Usman', 'Zara', 'Bilal', 'Hira', 'Omar', 'Mahnoor', 'Saad',
   'Iqra', 'Faraz', 'Noor', 'Danish', 'Maryam', 'Ahmed', 'Rabia', 'Kashif', 'Amna', 'Taha', 'Sadia', 'Zain', 'Mehwish',
   'Asad', 'Hafsa', 'Fahad', 'Anum', 'Shahzaib'];
 const LAST = ['Khan', 'Ahmed', 'Siddiqui', 'Habib', 'Raza', 'Qureshi', 'Malik', 'Shaikh', 'Hussain', 'Mirza', 'Baig',
   'Jafri', 'Rizvi', 'Chaudhry', 'Abbasi', 'Memon', 'Naqvi', 'Butt'];
+const MANIFESTO_LINES = [
+  'learning from each other every day', 'asking why and sharing what we find', 'growing together across teams',
+  'being curious and brave', 'teaching what we know', 'trying, failing and trying again', 'listening first, then building',
+  'sharing knowledge freely', 'growing every single day', 'helping each other rise', 'staying curious together',
+  'never stop growing', 'learning by doing together', 'opening doors for each other',
+];
 
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
 const rand = (min, max) => min + Math.random() * (max - min);
+const chance = (p) => Math.random() < p;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms * SPEED));
+const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const time = () => new Date().toLocaleTimeString('en-GB');
 const log = (msg) => console.log(`[${time()}] ${msg}`);
 
@@ -56,21 +67,77 @@ const FACES = [
   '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k0V2RioqyOKUnJ3YVoeHv+Q5Y/8AXZf51n1qeF4JLjX7JIhlhIG/AdapEnuFFFFbGgUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAed/FPTyJLa/UEgjy2PYelef17j4k0tNX0me2YDfjKH0YV4jNE8ErxSAq6Egg9jWclqQxlFFFSIKmtbue0kDwSMjD0NQ0UAdHZ+L7qIYuI1mGOvQ1pReMrUoDLDIr9wORXFUVm6UWaKrJdTt38Y2YU7IpS2OARWddeMbiRcW8KxnHJJzXM0UKlFA6smWbzULm+fdcSs/t2qtRRWlrGbdwooooAK6/4aaebnWWuiDst1zkeprkACSAOpr2PwPo40nRkLrief539R6CqitRo6GiiitCwooooAKKKKACiiigAooooAKKKKACiignFABTHlC+5qOSUngdKiqGyWyRpWPTivPPH3h4ozanaqAh/1qj19a7+myxJNG0cqhkYYII4NS9STwmiuu8UeDpbFpLuxG+26lB95f8A61ciQQcEYNIAooooAKKKKACiiigAooooAKKK6Pw34TudXZZ5cxWobknq30oAn8D+HjqN0Ly4UG2ibof4jXqKyMoAHQVWs7SGyt0gt0CRoMACpqaAsLMD14qSqdSRyFeD0qlIpMsUUAgjIoqigooopgFFFFABRRRQAUUUUAFQzPn5RUkjbVJqrUtkthRRRUEhRRRQAEAjBGRXN654NsdTZ5Yf9HnbksvQn3FdJRQB5HqXhLVbBifIMqA4DR85rFeJ0++jL9RXu1QT2Nrcrtmt43XOcMooA8Oor2n+xNM/58YP++BR/Ymmf8+MH/fAoA8Wor2n+xNM/wCfGD/vgUf2Jpn/AD4wf98CgDxdUZ/uqzfQZrW07wzqmoEGK2ZUOPmfgY9a9Yt9Os7bPkW0Ue7rhRzVkAAYAwKLAclovga0syst632iUc7f4Qf611iqqKFUAAdhS0UAFFFFABRRRQBJE+04PQ1YqnVmFty/Sqiykx9FFFWUFFFFABRRRQAUUUUAQ3B5AqGpJj85qOs3uQwooopCCiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACpIDh8etR06M4cU0CLVFFFaGgUUUUAFFFFABRRRQBWm/1hplPm/1hplZszYUUUUgCiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACnJ98fWm05Pvj60wLVFFFaGgUUUUAFFFFABRRRQBWm/1hplPm/1hplZszYUUUUgCiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACnJ98fWm05Pvj60wLVFFFaGgUUUUAf//Z',
 ];
 
-async function call(path, { method = 'GET', body, headers = {} } = {}) {
-  const res = await fetch(`${BASE}${path}`, {
-    method,
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(`${method} ${path} -> ${res.status} ${JSON.stringify(data)}`);
-  return data;
+// ---------------------------------------------------------------- results
+const results = [];
+function check(label, ok, detail = '') {
+  results.push({ label, ok: !!ok, detail });
+  console.log(`           ${ok ? 'PASS' : 'FAIL'}  ${label}${!ok && detail ? `  (${detail})` : ''}`);
+  return !!ok;
 }
-const admin = (path, body) =>
-  call(path, { method: body === undefined ? 'GET' : 'POST', body, headers: { 'x-admin-password': ADMIN } });
+function stage(n, title, watch) {
+  console.log(`\n[${time()}] STAGE ${n}  ${title}`);
+  if (watch) console.log(`           Watch: ${watch}`);
+}
+function info(msg) {
+  console.log(`           ${msg}`);
+}
+
+// ---------------------------------------------------------------- http (with a parallel limit)
+let inflight = 0;
+const waiters = [];
+async function slot() {
+  if (inflight < MAX_PARALLEL) {
+    inflight++;
+    return;
+  }
+  await new Promise((r) => waiters.push(r));
+  inflight++;
+}
+function release() {
+  inflight--;
+  const next = waiters.shift();
+  if (next) next();
+}
+async function raw(path, { method = 'GET', body, headers = {} } = {}) {
+  await slot();
+  try {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        const res = await fetch(`${BASE}${path}`, {
+          method,
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        if (res.status >= 500 && attempt < 3) {
+          await realSleep(500 * (attempt + 1));
+          continue;
+        }
+        const data = await res.json().catch(() => ({}));
+        return { status: res.status, data };
+      } catch (e) {
+        if (attempt === 3) throw e;
+        await realSleep(500 * (attempt + 1));
+      }
+    }
+  } finally {
+    release();
+  }
+}
+async function call(path, opts) {
+  const r = await raw(path, opts);
+  if (r.status >= 400) throw new Error(`${opts?.method || 'GET'} ${path} -> ${r.status} ${JSON.stringify(r.data)}`);
+  return r.data;
+}
+const ADMIN_H = { 'x-admin-password': ADMIN };
+const admin = (path, body, method) =>
+  call(path, { method: method || (body === undefined ? 'GET' : 'POST'), body, headers: ADMIN_H });
+const as = (p) => ({ Authorization: `Bearer ${p.token}` });
+const play = (p, path, body) => raw(path, { method: body === undefined ? 'GET' : 'POST', body, headers: as(p) });
+const me = async (p) => (await call('/api/me', { headers: as(p) })).me;
+const peek = (p) => admin(`/api/admin/debug/${p.id}`);
+const setStage = (s) => admin('/api/admin/stage', { stage: s });
 
 async function wakeUp() {
-  // Render instances can take up to a minute to answer the first request.
   const start = Date.now();
   process.stdout.write(`Connecting to ${BASE} `);
   while (Date.now() - start < 120000) {
@@ -81,94 +148,408 @@ async function wakeUp() {
         return;
       }
     } catch {
-      /* still waking */
+      /* waking */
     }
     process.stdout.write('.');
-    await new Promise((r) => setTimeout(r, 3000));
+    await realSleep(3000);
   }
   throw new Error('Backend did not respond within 2 minutes. Check BACKEND_URL.');
 }
 
-async function person(i, config, tally) {
+async function inBatches(list, fn, size = 50) {
+  const out = [];
+  for (let i = 0; i < list.length; i += size) out.push(...(await Promise.all(list.slice(i, i + size).map(fn))));
+  return out;
+}
+
+// ---------------------------------------------------------------- people
+const people = []; // { i, name, token, id, code, profile }
+const byCode = new Map();
+const active = () => people.filter((p) => !p.removed && !p.absent);
+
+async function arrive(i, config) {
   const name = `${pick(FIRST)} ${pick(LAST)}`;
   const profile = {};
   for (const q of config.profileQuestions) profile[q.key] = pick(q.options);
-
-  // Name + profile taps take a few seconds on a real phone
-  await sleep(rand(2000, 6000));
-  const { token, me } = await call('/api/join', { method: 'POST', body: { name, profile } });
-  tally.joined++;
-  log(`JOIN     #${String(i).padStart(3, ' ')}  ${name.padEnd(20)} code ${me.shortCode}  ${profile.function || ''}`);
-
-  // Consent + selfie takes a bit longer
-  await sleep(rand(3000, 9000));
-  const auth = { Authorization: `Bearer ${token}` };
-  if (Math.random() < SELFIE_RATIO) {
-    await call('/api/me/selfie', {
-      method: 'POST',
-      headers: auth,
-      body: { image: `data:image/jpeg;base64,${pick(FACES)}` },
-    });
-    tally.selfies++;
-    log(`SELFIE   #${String(i).padStart(3, ' ')}  ${name}`);
+  const { token, me: m } = await call('/api/join', { method: 'POST', body: { name, profile } });
+  const p = { i, name, token, id: m.id, code: m.shortCode, profile };
+  people.push(p);
+  byCode.set(p.code, p);
+  await sleep(rand(1500, 5000));
+  if (chance(0.85)) {
+    await call('/api/me/selfie', { method: 'POST', headers: as(p), body: { image: `data:image/jpeg;base64,${pick(FACES)}` } });
   } else {
-    await call('/api/me/initials', { method: 'POST', headers: auth });
-    tally.initials++;
-    log(`INITIALS #${String(i).padStart(3, ' ')}  ${name}`);
+    await call('/api/me/initials', { method: 'POST', headers: as(p) });
   }
+  return p;
 }
 
-(async () => {
-  console.log('\nMADE OF US  |  flow simulation');
-  console.log(`People: ${COUNT}   Speed: ${FAST ? 'fast' : 'real time'}   Reset: ${RESET ? 'yes' : 'no'}\n`);
+const tally = {
+  l1Solved: 0, l1Wrong: 0, keyWrong: 0, keysTyped: 0, rescues: 0, aCorrect: 0, bCorrect: 0, wrongOnce: 0, locked: 0,
+  delivered: { A: 0, B: 0 }, wrongPerson: 0, lazy: { L1: 0, A: 0, B: 0 }, missionsDone: 0, sought: 0, connectionPrompts: 0,
+};
 
-  await wakeUp();
-  try {
-    await admin('/api/admin/state');
-  } catch {
-    throw new Error('Admin password rejected. Set $env:ADMIN_PASSWORD to the backend ADMIN_PASSWORD.');
+async function rescue(stuckP) {
+  const helpers = active().filter((x) => x !== stuckP);
+  const helper = pick(helpers);
+  const start = await play(helper, '/api/play/rescue/start', { code: `MOR-${stuckP.code}` });
+  if (!start.data.ok) return false;
+  const d = await peek(stuckP);
+  const body = start.data.challenge.context === 'l1'
+    ? { code: stuckP.code, answer: d.l1.answer }
+    : { code: stuckP.code, option: d[start.data.challenge.context].option };
+  const solved = await play(helper, '/api/play/rescue/solve', body);
+  if (solved.data.ok) {
+    tally.rescues++;
+    return helper;
   }
+  return false;
+}
 
-  // Stage 0: before doors open
+// ---------------------------------------------------------------- run
+(async () => {
+  console.log('\nMADE OF US  |  end-to-end test + live demo');
+  console.log(`People: ${COUNT}   Speed: ${FAST ? 'fast' : 'real time'}   Reset: ${RESET ? 'yes' : 'no'}\n`);
+  await wakeUp();
+
+  // ------------------------------------------------ 0. preflight
+  stage(0, 'Preflight');
+  const bad = await raw('/api/admin/state', { headers: { 'x-admin-password': 'wrong-password' } });
+  check('Console rejects a wrong password', bad.status === 401);
+  let state;
+  try {
+    state = await admin('/api/admin/state');
+    check('Console accepts ADMIN_PASSWORD', true);
+  } catch {
+    check('Console accepts ADMIN_PASSWORD', false, 'set $env:ADMIN_PASSWORD to the backend ADMIN_PASSWORD');
+    return finish();
+  }
+  const original = state.settings;
   if (RESET) {
     await admin('/api/admin/reset', { confirm: 'RESET' });
-    log('Event reset. Counter back to 0.');
+    check('Reset clears everyone', (await admin('/api/admin/state')).stats.joined === 0);
+  } else if (state.event.stage !== 'join') {
+    check('Event is at the join stage', false, `stage is ${state.event.stage}; run with --reset`);
+    return finish();
   }
-  await admin('/api/admin/event', { joinOpen: false });
-  log('STAGE  Join closed. LED shows "Joining opens shortly". Phones show "Joining opens soon".');
-  await sleep(6000);
+  // Shorter timers so the test shows every safety net within a few minutes
+  await admin('/api/admin/settings', { staleDeliveryMinutes: 1, hintPulseSeconds: FAST ? 15 : 40, finalHoldPercent: 70 });
+  const config = await call('/api/config');
+  const T = Math.min(original.teamCount || 20, COUNT);
 
-  // Stage 1: open join
+  // ------------------------------------------------ 1. join
+  stage(1, `Join: ${COUNT} people scan, answer, take a selfie`, 'constellation fills with dots and faces');
+  await admin('/api/admin/event', { joinOpen: false });
+  const closed = await raw('/api/join', { method: 'POST', body: { name: 'Early Bird', profile: {} } });
+  check('Phones cannot join before join opens', closed.status === 403);
+  await sleep(4000);
   await admin('/api/admin/event', { joinOpen: true });
-  log('STAGE  Join OPEN. LED QR is live.');
+  const arrivals = [];
+  const errors = [];
+  const window = Math.max(20000, COUNT * 160);
+  for (let i = 1; i <= COUNT; i++) {
+    arrivals.push(arrive(i, config).catch((e) => errors.push(e.message)));
+    await sleep(window / COUNT * rand(0.4, 1.6));
+    if (i % 100 === 0) log(`${i} people in`);
+  }
+  await Promise.all(arrivals);
+  check(`All ${COUNT} joined`, people.length === COUNT && !errors.length, errors[0]);
+  check('Every short code is unique', new Set(people.map((p) => p.code)).size === people.length);
   await sleep(3000);
 
-  // Stage 2: arrivals. Slow trickle, then a rush in the middle, then stragglers.
-  const config = await call('/api/config');
-  const tally = { joined: 0, selfies: 0, initials: 0 };
-  const errors = [];
-  const people = [];
-  log(`STAGE  ${COUNT} people arriving...`);
-  for (let i = 1; i <= COUNT; i++) {
-    people.push(person(i, config, tally).catch((e) => errors.push(e.message)));
-    const phase = i / COUNT;
-    const gap = phase < 0.2 ? rand(900, 1800) : phase < 0.8 ? rand(150, 500) : rand(800, 2000);
-    await sleep(gap);
-  }
-  await Promise.all(people);
+  // ------------------------------------------------ 2. formation
+  stage(2, `AI team formation into ${T} teams`, 'dots get team colours and fly into team blocks');
+  const formed = await setStage('formation');
+  check('Formation runs', formed.ok, JSON.stringify(formed.result));
+  const dash = await admin('/api/admin/dashboard');
+  const teams = dash.teams;
+  check(`${T} teams created`, teams.length === T, `${teams.length}`);
+  const sizes = teams.map((t) => t.size);
+  check('Team sizes differ by at most 1', Math.max(...sizes) - Math.min(...sizes) <= 1, `${Math.min(...sizes)} to ${Math.max(...sizes)}`);
+  const women = people.filter((p) => p.profile.gender === 'Female').length;
+  if (women >= T) check('Every team has at least one woman', teams.every((t) => t.women >= 1));
+  const sample = await inBatches(people, me, 60);
+  const teamOf = new Map(sample.map((m) => [m.id, m.teamId]));
+  people.forEach((p) => { p.teamId = teamOf.get(p.id); });
+  check('Every phone shows a team and beacon', sample.every((m) => m.team && m.beacon && m.beacon.symbol));
+  const beaconKeys = sample.map((m) => `${m.teamId}:${m.beacon.symbol}`);
+  check('Every beacon (colour + symbol) is unique', new Set(beaconKeys).size === sample.length);
+  const fnPerTeam = teams.map((t) => new Set(people.filter((p) => p.teamId === t.id).map((p) => p.profile.function)).size);
+  const allFns = new Set(people.map((p) => p.profile.function)).size;
+  check('Teams mix functions (each team has at least 5)', Math.min(...fnPerTeam) >= Math.min(5, allFns), `min ${Math.min(...fnPerTeam)}`);
+  check('Every team has an AI profile line', teams.every((t) => /^Team \d+:/.test(t.profile)));
+  info(`Example: ${teams[0].profile}`);
+  await sleep(10000);
 
-  const stats = (await admin('/api/admin/state')).stats;
-  log(`STAGE  Everyone is in. Server: ${stats.joined} joined, ${stats.selfies} selfies, ${stats.initials} initials.`);
-  if (errors.length) log(`${errors.length} errors. First: ${errors[0]}`);
-
-  // Stage 3: close join
-  if (!KEEP_OPEN) {
-    await sleep(6000);
-    await admin('/api/admin/event', { joinOpen: false });
-    log('STAGE  Join closed. Next would be team formation (module 2).');
+  // ------------------------------------------------ 3. huddle + late joiners
+  stage(3, 'Huddle at the flags, 2 late joiners', 'team grid with flag areas');
+  await setStage('huddle');
+  for (let k = 0; k < 2; k++) {
+    const late = await arrive(COUNT + k + 1, config);
+    const m = await me(late);
+    late.teamId = m.teamId;
+    check(`Late joiner ${k + 1} placed in a team with a beacon`, !!(m.team && m.beacon));
   }
-  console.log('\nDone.');
+  await sleep(8000);
+
+  // ------------------------------------------------ 4. Level 1
+  stage(4, 'Level 1: Solo Unlock and Key Pass', 'mosaic appears, tiles start to glow');
+  await setStage('level1');
+  const lazyL1 = new Set();
+  let firstWrongChecked = false;
+  let firstKeyChecked = false;
+  const l1Jobs = active().map(async (p) => {
+    const d = await peek(p);
+    if (!d.l1) return;
+    await sleep(rand(15000, 70000));
+    if (chance(0.06)) {
+      await play(p, '/api/play/stuck', { on: true });
+      await sleep(rand(5000, 15000));
+      await rescue(p);
+    } else {
+      if (chance(0.04)) {
+        const w = await play(p, '/api/play/l1/solve', { answer: d.l1.answer === 'X' ? 'Y' : ['wrong'] });
+        tally.l1Wrong++;
+        if (!firstWrongChecked) {
+          firstWrongChecked = true;
+          check('A wrong puzzle answer is rejected', w.data.ok === false && w.data.error === 'wrong');
+        }
+      }
+      const s = await play(p, '/api/play/l1/solve', { answer: d.l1.answer });
+      if (s.data.ok) tally.l1Solved++;
+    }
+    // the giver walks to the receiver; the receiver types the key
+    if (chance(0.03)) {
+      lazyL1.add(p.id);
+      tally.lazy.L1++;
+      return;
+    }
+    await sleep(rand(8000, 35000));
+    const m = await me(p);
+    const receiver = m.l1?.giveTo && people.find((x) => x.id === m.l1.giveTo.id);
+    if (!receiver) return;
+    if (chance(0.05)) {
+      const w = await play(receiver, '/api/play/l1/key', { key: 'NOTAKEY' });
+      tally.keyWrong++;
+      if (!firstKeyChecked) {
+        firstKeyChecked = true;
+        check('A wrong key is rejected', w.data.ok === false && w.data.error === 'wrong_key');
+      }
+    }
+    const r = await play(receiver, '/api/play/l1/key', { key: m.l1.key.toLowerCase() });
+    if (r.data.ok) tally.keysTyped++;
+  });
+  await Promise.all(l1Jobs);
+  info(`Solved ${tally.l1Solved}, rescued ${tally.rescues}, keys passed ${tally.keysTyped}, givers who never delivered ${tally.lazy.L1}`);
+  check('Most keys delivered by hand', tally.keysTyped >= active().length * 0.9, `${tally.keysTyped}`);
+  check('Rescues happened', tally.rescues > 0);
+  const relL1 = await admin('/api/admin/release', { round: 'L1' });
+  check('Console releases the keys still pending', relL1.released >= 0);
+  info(`Released ${relL1.released}`);
+  await sleep(5000);
+
+  // ------------------------------------------------ 5 + 6. Level 2
+  async function round(R, n) {
+    stage(n, `Level 2 Round ${R}: scenario, hint trail, cross-team delivery`, 'tiles brighten, connection and rescue counters climb');
+    const res = await setStage(R === 'A' ? 'roundA' : 'roundB');
+    info(`Matched ${res.result.matched}, constraint misses ${res.result.violations}`);
+    const ds = await inBatches(active(), async (p) => ({ p, d: await peek(p) }), 60);
+    const codeTeam = new Map(active().map((p) => [p.code, p.teamId]));
+    const okTeams = ds.filter(({ p, d }) => d[R]?.targetCode).every(({ p, d }) => codeTeam.get(d[R].targetCode) !== p.teamId);
+    check(`Round ${R}: every delivery goes to a different team`, okTeams);
+    if (R === 'B') {
+      const okB = ds.filter(({ d }) => d.A?.targetCode && d.B?.targetCode).every(({ d }) => codeTeam.get(d.A.targetCode) !== codeTeam.get(d.B.targetCode));
+      check('Round B: a different team from Round A', okB);
+    }
+    const lazy = new Set();
+    let checkedLock = false;
+    let checkedWrongPerson = false;
+    let checkedConnection = false;
+    const jobs = ds.map(async ({ p, d }) => {
+      if (!d[R]) return;
+      await sleep(rand(8000, 40000));
+      let m = await me(p);
+      if (!m[R]?.unlocked) return;
+      if (chance(0.03)) {
+        // two wrong answers: locked, auto amber rescue
+        const wrong = (d[R].option + 1) % 4;
+        await play(p, '/api/play/scenario', { round: R, option: wrong });
+        await play(p, '/api/play/scenario', { round: R, option: wrong });
+        m = await me(p);
+        tally.locked++;
+        if (!checkedLock) {
+          checkedLock = true;
+          check('Two wrong answers lock the scenario and turn on rescue', m[R].locked && !!m.stuck);
+        }
+        await sleep(rand(4000, 12000));
+        await rescue(p);
+      } else {
+        if (chance(0.1)) {
+          await play(p, '/api/play/scenario', { round: R, option: (d[R].option + 1) % 4 });
+          tally.wrongOnce++;
+        }
+        const a = await play(p, '/api/play/scenario', { round: R, option: d[R].option });
+        if (a.data.correct) tally[R === 'A' ? 'aCorrect' : 'bCorrect']++;
+      }
+      if (!d[R].targetCode) return;
+      if (chance(0.03)) {
+        lazy.add(p.id);
+        tally.lazy[R]++;
+        return;
+      }
+      await sleep(rand(10000, 60000)); // following the hint trail
+      if (chance(0.04)) {
+        const other = pick(active().filter((x) => x.code !== d[R].targetCode));
+        const w = await play(p, '/api/play/deliver', { round: R, code: `MOU-${other.code}` });
+        tally.wrongPerson++;
+        if (!checkedWrongPerson) {
+          checkedWrongPerson = true;
+          check('Scanning the wrong person is rejected', w.data.ok === false && w.data.error === 'wrong_person');
+        }
+      }
+      const del = await play(p, '/api/play/deliver', { round: R, code: `MOU-${d[R].targetCode}` });
+      if (del.data.ok) {
+        tally.delivered[R]++;
+        if (!checkedConnection) {
+          checkedConnection = true;
+          const target = byCode.get(d[R].targetCode);
+          const tm = await me(target);
+          check('Both phones get the 20-second connection prompt', !!(del.data.me.connection && tm.connection));
+        }
+      }
+    });
+    // watch for the hint trail pulse on someone being looked for
+    const watcher = (async () => {
+      for (let k = 0; k < 20 && tally.sought === 0; k++) {
+        await realSleep(3000);
+        const sampleP = active().slice(0, 80);
+        const ms = await inBatches(sampleP, me, 40);
+        if (ms.some((x) => x.sought)) tally.sought++;
+      }
+    })();
+    await Promise.all(jobs);
+    await watcher;
+    info(`Correct ${R === 'A' ? tally.aCorrect : tally.bCorrect}, delivered ${tally.delivered[R]}, never delivered ${tally.lazy[R]}`);
+    check(`Round ${R}: most deliveries made in person`, tally.delivered[R] >= active().length * 0.85, `${tally.delivered[R]}`);
+
+    // orphan deliveries become bonus missions for rescuers
+    if (lazy.size) {
+      // deliveries count as stale 1 minute after the receiver was ready (test setting)
+      let made = { made: 0 };
+      for (let k = 0; k < 20 && !made.made; k++) {
+        made = await admin('/api/admin/missions', {});
+        if (!made.made) await realSleep(5000);
+      }
+      info(`Bonus missions created ${made.made}`);
+      check(`Round ${R}: stale deliveries become bonus missions`, made.made > 0);
+      const rescuer = pick(active().filter((x) => !lazy.has(x.id)));
+      const view = await play(rescuer, '/api/play/rescuer');
+      let done = 0;
+      for (const mission of view.data.missions || []) {
+        const target = people.find((x) => x.id === mission.target.id);
+        if (!target || target.id === rescuer.id) continue;
+        const r = await play(rescuer, '/api/play/mission', { missionId: mission.id, code: target.code });
+        if (r.data.ok) done++;
+      }
+      tally.missionsDone += done;
+      check(`Round ${R}: a rescuer completes bonus missions`, done > 0, `${done}`);
+    }
+    if (R === 'B') {
+      // someone leaves early: console marks them absent, nobody stays blocked
+      const leaver = pick(active());
+      await admin(`/api/admin/participants/${leaver.id}/absent`, { absent: true });
+      leaver.absent = true;
+      check('Marking someone absent works', true);
+    }
+    const rel = await admin('/api/admin/release', { round: R });
+    info(`Released ${rel.released} still waiting`);
+    await sleep(5000);
+  }
+  await round('A', 5);
+  await round('B', 6);
+  check('Hint trail: a target phone started pulsing', tally.sought > 0);
+
+  const all = await inBatches(active(), me, 60);
+  const fully = all.filter((m) => m.fullyConnected).length;
+  check('Everyone is fully connected after releases', fully === all.length, `${fully} of ${all.length}`);
+
+  if (NO_FINAL) return finish(original);
+
+  // ------------------------------------------------ 7. manifesto lines
+  stage(7, 'Fully connected people finish the manifesto line', 'manifesto entry count rises in the console');
+  const tooLong = await play(active()[0], '/api/play/manifesto', { text: 'one two three four five six seven eight nine' });
+  check('Manifesto line over 8 words is rejected', tooLong.status === 400);
+  let entries = 0;
+  await inBatches(active().filter(() => chance(0.8)), async (p) => {
+    const r = await play(p, '/api/play/manifesto', { text: pick(MANIFESTO_LINES) });
+    if (r.data.ok) entries++;
+  }, 50);
+  info(`${entries} lines submitted`);
+
+  // ------------------------------------------------ 8. final unlock
+  stage(8, 'Final Unlock: press and hold together', 'hold meter fills, logo completes with a burst, zoom tour starts');
+  await setStage('final');
+  await inBatches(active(), (p) => play(p, '/api/me/ping', {}), 60);
+  const holders = active().slice().sort(() => Math.random() - 0.5);
+  const half = holders.slice(0, Math.floor(holders.length * 0.5));
+  await inBatches(half, (p) => play(p, '/api/play/hold', { holding: true }), 60);
+  await sleep(4000);
+  let g = (await admin('/api/admin/dashboard')).summary;
+  check('Not complete at 50% holding', !g.finalComplete, `${g.holding}/${g.connected}`);
+  const rest = holders.slice(half.length, Math.floor(holders.length * 0.78));
+  for (let i = 0; i < rest.length; i += 25) {
+    await inBatches(rest.slice(i, i + 25), (p) => play(p, '/api/play/hold', { holding: true }), 25);
+    await sleep(700);
+  }
+  await realSleep(2500);
+  g = (await admin('/api/admin/dashboard')).summary;
+  check('Logo completes once 70% are holding', g.finalComplete, `${g.holding}/${g.connected}`);
+  check('Completion shows 100%', g.completion === 1);
+  info(`Before the hold: ${Math.round(g.rawCompletion * 100)}% complete, ${g.connections} cross-team connections, ${g.rescues} rescues`);
+  await sleep(FAST ? 12000 : 30000);
+
+  // ------------------------------------------------ 9. manifesto
+  stage(9, 'AI-woven manifesto: generate, approve, reveal', 'manifesto appears line by line under the logo');
+  const gen = await admin('/api/admin/manifesto/generate', {});
+  check('Manifesto generated', gen.manifesto.lines.length >= 3, gen.manifesto.source);
+  info(`Source: ${gen.manifesto.source}. Top ideas: ${(gen.manifesto.top || []).join(', ')}`);
+  const early = await raw('/api/admin/stage', { method: 'POST', body: { stage: 'manifesto' }, headers: ADMIN_H });
+  check('Manifesto cannot go on screen before approval', early.status === 409);
+  await admin('/api/admin/manifesto', { lines: gen.manifesto.lines, approve: true });
+  await setStage('manifesto');
+  const pm = await me(active()[1]);
+  check('Phones receive the manifesto', Array.isArray(pm.manifestoLines) && pm.manifestoLines.length >= 3);
+  gen.manifesto.lines.forEach((l) => info(`  ${l}`));
+  await sleep(FAST ? 10000 : 20000);
+
+  // ------------------------------------------------ 10. launch
+  stage(10, 'Fair launch', 'launch screen with the day one agenda');
+  await setStage('launch');
+  check('Launch stage set', (await call('/api/config')).event.stage === 'launch');
+
+  finish(original);
 })().catch((e) => {
-  console.error(`\n${e.message}`);
-  process.exit(1);
+  console.error(`\nStopped: ${e.message}`);
+  finish(null, true);
 });
+
+async function finish(original, crashed = false) {
+  if (original) {
+    try {
+      await admin('/api/admin/settings', {
+        staleDeliveryMinutes: original.staleDeliveryMinutes ?? 5,
+        hintPulseSeconds: original.hintPulseSeconds ?? 180,
+        finalHoldPercent: original.finalHoldPercent ?? 70,
+      });
+    } catch {
+      /* ignore */
+    }
+  }
+  const passed = results.filter((r) => r.ok).length;
+  const failed = results.filter((r) => !r.ok);
+  console.log('\n------------------------------------------------------------');
+  console.log(`RESULT  ${passed} passed, ${failed.length} failed${crashed ? ', run stopped early' : ''}`);
+  failed.forEach((f) => console.log(`  FAIL  ${f.label}${f.detail ? `  (${f.detail})` : ''}`));
+  console.log('------------------------------------------------------------\n');
+  process.exit(failed.length || crashed ? 1 : 0);
+}

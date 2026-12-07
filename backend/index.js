@@ -420,8 +420,29 @@ function pushStats() {
   }, 400);
 }
 
+// What the LED needs per person: name, photo state and an answer vector
+// (option indexes only) used to draw links between similar people.
+function displayView(p) {
+  return {
+    id: p.id,
+    name: p.name,
+    hasSelfie: !!p.hasSelfie && !p.hidden,
+    photoChoice: p.photoChoice,
+    vector: store.settings.profileQuestions.map((q) => q.options.indexOf(p.profile?.[q.key])),
+    joinedAt: p.joinedAt,
+  };
+}
+
 function pushJoinDot(p) {
-  io.to('display').emit('joined', { id: p.id });
+  io.to('display').emit('joined', displayView(p));
+}
+
+function pushNode(p) {
+  io.to('display').emit('node', displayView(p));
+}
+
+function pushAllNodes() {
+  io.to('display').emit('nodes', [...store.participants.values()].map(displayView));
 }
 
 // ---------- public ----------
@@ -461,6 +482,7 @@ app.post('/api/me/selfie', requireParticipant, (req, res) => {
   if (buf[0] !== 0xff || buf[1] !== 0xd8) return res.status(400).json({ error: 'bad_image' });
   store.setSelfie(p, buf);
   pushMe(p);
+  pushNode(p);
   pushStats();
   res.json({ me: store.meView(p) });
 });
@@ -470,6 +492,7 @@ app.post('/api/me/initials', requireParticipant, (req, res) => {
   store.selfies.delete(p.id);
   store.update(p, { photoChoice: 'initials', hasSelfie: false });
   pushMe(p);
+  pushNode(p);
   pushStats();
   res.json({ me: store.meView(p) });
 });
@@ -545,6 +568,7 @@ app.post('/api/admin/settings', requireAdmin, (req, res) => {
   }
   store.setSettings(next);
   io.emit('config', store.publicConfig());
+  pushAllNodes();
   pushStats();
   res.json({ settings: store.settings });
 });
@@ -553,7 +577,7 @@ app.post('/api/admin/participants/:id/hidden', requireAdmin, (req, res) => {
   const p = store.participants.get(req.params.id);
   if (!p) return res.status(404).json({ error: 'not_found' });
   store.update(p, { hidden: !!req.body?.hidden });
-  io.to('display').emit('tile', { id: p.id, hidden: p.hidden });
+  pushNode(p);
   res.json({ participant: store.adminView(p) });
 });
 
@@ -562,6 +586,7 @@ app.delete('/api/admin/participants/:id', requireAdmin, (req, res) => {
   if (!p) return res.status(404).json({ error: 'not_found' });
   store.removeParticipant(p.id);
   io.to(`p:${p.id}`).emit('removed');
+  io.to('display').emit('node:removed', { id: p.id });
   pushStats();
   res.json({ ok: true });
 });
@@ -569,6 +594,7 @@ app.delete('/api/admin/participants/:id', requireAdmin, (req, res) => {
 app.post('/api/admin/purge-selfies', requireAdmin, async (req, res) => {
   await store.purgeSelfies();
   for (const p of store.participants.values()) pushMe(p);
+  pushAllNodes();
   pushStats();
   res.json({ ok: true });
 });
@@ -598,7 +624,7 @@ io.on('connection', (socket) => {
       ack({
         stats: store.stats(),
         config: store.publicConfig(),
-        ids: [...store.participants.keys()],
+        nodes: [...store.participants.values()].map(displayView),
       });
     }
   });

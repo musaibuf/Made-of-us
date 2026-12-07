@@ -50,6 +50,7 @@ import {
   Loader2,
   LogOut,
   Maximize,
+  Minimize,
   Monitor,
   Moon,
   Mountain,
@@ -57,6 +58,7 @@ import {
   Plane,
   Plus,
   Puzzle,
+  QrCode,
   Rabbit,
   RefreshCw,
   Rocket,
@@ -924,139 +926,462 @@ function ParticipantApp() {
 }
 
 // ============================== led/LedApp.js ==============================
-// LED display. Module 1 renders the Join stage: big QR, live counter and an ambient
-// field of dots, one per person who has joined. Later stages plug in here by event.stage.
+// LED display in the Constellation style: starfield, wandering nodes (one per
+// person, turning into their selfie once it arrives), gold links between people
+// with similar profiles, flash links when someone joins, docked QR panel.
 
-function useDotField(canvasRef) {
-  const dots = useRef(new Map());
-  const api = useRef(null);
+const LED_TOP_BAR = 64;
+const LINK_MIN_SHARED = 2; // persistent gold link when 2+ profile answers match
+const LINKS_PER_NODE = 3;
+const LABEL_LIMIT = 160; // above this many people, only new arrivals get a name label
+const NEW_LABEL_MS = 8000;
 
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    const ctx = canvas.getContext('2d');
-    let raf;
-    let w = 0;
-    let h = 0;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+const qrPanelWidth = (w) => Math.round(Math.min(480, Math.max(300, w * 0.24)));
 
-    const resize = () => {
-      w = canvas.clientWidth;
-      h = canvas.clientHeight;
-      canvas.width = w * dpr;
-      canvas.height = h * dpr;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
-    resize();
-    window.addEventListener('resize', resize);
-
-    const make = (id, fresh) => ({
-      id,
-      x: Math.random(),
-      y: Math.random(),
-      vx: (Math.random() - 0.5) * 0.00012,
-      vy: (Math.random() - 0.5) * 0.00012,
-      r: 2 + Math.random() * 2.2,
-      born: fresh ? performance.now() : -1e9,
-    });
-
-    api.current = {
-      seed(ids) {
-        dots.current.clear();
-        ids.forEach((id) => dots.current.set(id, make(id, false)));
-      },
-      add(id) {
-        if (!dots.current.has(id)) dots.current.set(id, make(id, true));
-      },
-      clear() {
-        dots.current.clear();
-      },
-    };
-
-    const tick = (now) => {
-      ctx.clearRect(0, 0, w, h);
-      for (const d of dots.current.values()) {
-        d.x += d.vx;
-        d.y += d.vy;
-        if (d.x < 0 || d.x > 1) d.vx *= -1;
-        if (d.y < 0 || d.y > 1) d.vy *= -1;
-        const age = (now - d.born) / 1000;
-        const px = d.x * w;
-        const py = d.y * h;
-        if (age < 1.6) {
-          const t = age / 1.6;
-          ctx.beginPath();
-          ctx.arc(px, py, d.r + t * 40, 0, Math.PI * 2);
-          ctx.strokeStyle = `rgba(232, 185, 35, ${0.75 * (1 - t)})`;
-          ctx.lineWidth = 2;
-          ctx.stroke();
-        }
-        ctx.beginPath();
-        ctx.arc(px, py, d.r, 0, Math.PI * 2);
-        ctx.fillStyle = age < 1.6 ? '#f0c94a' : 'rgba(232, 87, 26, 0.85)';
-        ctx.fill();
-      }
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => {
-      cancelAnimationFrame(raf);
-      window.removeEventListener('resize', resize);
-    };
-  }, [canvasRef]);
-
-  return api;
+function sharedCount(a = [], b = []) {
+  let s = 0;
+  for (let i = 0; i < a.length; i++) if (a[i] >= 0 && a[i] === b[i]) s++;
+  return s;
 }
 
-function useCountUp(target) {
-  const [shown, setShown] = useState(target);
-  const ref = useRef(target);
-  useEffect(() => {
-    let raf;
-    const step = () => {
-      const diff = target - ref.current;
-      if (Math.abs(diff) < 0.5) {
-        ref.current = target;
-        setShown(target);
-        return;
-      }
-      ref.current += diff * 0.15;
-      setShown(Math.round(ref.current));
-      raf = requestAnimationFrame(step);
-    };
-    raf = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(raf);
-  }, [target]);
-  return shown;
+function makeHalo(colour) {
+  const size = 96;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  grad.addColorStop(0, colour);
+  grad.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, size, size);
+  return c;
+}
+
+function ledTruncate(ctx, text, maxWidth) {
+  if (!text) return '';
+  if (ctx.measureText(text).width <= maxWidth) return text;
+  let t = text;
+  while (t.length > 1 && ctx.measureText(`${t}…`).width > maxWidth) t = t.slice(0, -1);
+  return `${t}…`;
 }
 
 function LedApp() {
   const canvasRef = useRef(null);
-  const field = useDotField(canvasRef);
+  const nodesRef = useRef([]);
+  const byIdRef = useRef(new Map());
+  const linksRef = useRef([]);
+  const flashRef = useRef([]);
+  const starsRef = useRef([]);
+  const qrOpenRef = useRef(true);
+  const linkTimer = useRef(null);
+  const dims = useRef({ w: window.innerWidth, h: window.innerHeight });
+
   const [config, setConfig] = useState(null);
   const [stats, setStats] = useState({ joined: 0, selfies: 0 });
   const [online, setOnline] = useState(false);
-  const joined = useCountUp(stats.joined);
+  const [qrOpen, setQrOpen] = useState(true);
+  const [fullscreen, setFullscreen] = useState(!!document.fullscreenElement);
+  const [width, setWidth] = useState(window.innerWidth);
 
+  useEffect(() => {
+    qrOpenRef.current = qrOpen;
+  }, [qrOpen]);
+
+  // ---------- node model ----------
+  const rightWall = () => dims.current.w - (qrOpenRef.current ? qrPanelWidth(dims.current.w) : 0);
+
+  const loadImage = (n) => {
+    if (!n.hasSelfie) {
+      n.img = null;
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      n.img = img;
+    };
+    img.src = `${selfieUrl(n.id)}?v=${Date.now()}`;
+  };
+
+  const recomputeLinks = () => {
+    const nodes = nodesRef.current;
+    const best = new Map();
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        const s = sharedCount(nodes[i].vector, nodes[j].vector);
+        if (s < LINK_MIN_SHARED) continue;
+        const r = Math.random();
+        (best.get(i) || best.set(i, []).get(i)).push({ j, s, r });
+        (best.get(j) || best.set(j, []).get(j)).push({ j: i, s, r });
+      }
+    }
+    const seen = new Set();
+    const links = [];
+    best.forEach((list, i) => {
+      list.sort((x, y) => y.s - x.s || x.r - y.r);
+      list.slice(0, LINKS_PER_NODE).forEach(({ j, s }) => {
+        const key = i < j ? `${i}:${j}` : `${j}:${i}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        links.push({ a: nodes[i], b: nodes[j], s });
+      });
+    });
+    linksRef.current = links;
+  };
+
+  const scheduleLinks = () => {
+    if (linkTimer.current) return;
+    linkTimer.current = setTimeout(() => {
+      linkTimer.current = null;
+      recomputeLinks();
+    }, 400);
+  };
+
+  const upsertNode = (d, fresh) => {
+    const byId = byIdRef.current;
+    let n = byId.get(d.id);
+    if (n) {
+      const gotSelfie = !n.hasSelfie && d.hasSelfie;
+      const lostSelfie = n.hasSelfie && !d.hasSelfie;
+      n.name = d.name;
+      n.vector = d.vector;
+      n.hasSelfie = d.hasSelfie;
+      if (gotSelfie) {
+        n.pulseUntil = performance.now() + 1400;
+        loadImage(n);
+      }
+      if (lostSelfie) n.img = null;
+      return n;
+    }
+    const { h } = dims.current;
+    const wall = rightWall();
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 40 + Math.random() * 30;
+    n = {
+      id: d.id,
+      name: d.name,
+      vector: d.vector,
+      hasSelfie: d.hasSelfie,
+      img: null,
+      x: fresh ? wall / 2 + (Math.random() - 0.5) * 160 : 30 + Math.random() * (wall - 60),
+      y: fresh
+        ? LED_TOP_BAR + (h - LED_TOP_BAR) / 2 + (Math.random() - 0.5) * 120
+        : LED_TOP_BAR + 30 + Math.random() * (h - LED_TOP_BAR - 60),
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      bornAt: fresh ? performance.now() : -1e9,
+      pulseUntil: 0,
+    };
+    nodesRef.current.push(n);
+    byId.set(n.id, n);
+    loadImage(n);
+    return n;
+  };
+
+  const flashFrom = (n) => {
+    const peers = nodesRef.current
+      .filter((m) => m !== n)
+      .map((m) => ({ m, s: sharedCount(n.vector, m.vector), r: Math.random() }))
+      .filter((x) => x.s >= 2)
+      .sort((x, y) => y.s - x.s || x.r - y.r)
+      .slice(0, 3);
+    const now = performance.now();
+    peers.forEach(({ m }) => flashRef.current.push({ a: n, b: m, bornAt: now }));
+  };
+
+  const removeNode = (id) => {
+    const n = byIdRef.current.get(id);
+    if (!n) return;
+    byIdRef.current.delete(id);
+    nodesRef.current = nodesRef.current.filter((x) => x !== n);
+    flashRef.current = flashRef.current.filter((f) => f.a !== n && f.b !== n);
+    scheduleLinks();
+  };
+
+  const replaceAll = (list) => {
+    const keep = new Set(list.map((d) => d.id));
+    [...byIdRef.current.keys()].forEach((id) => !keep.has(id) && removeNode(id));
+    list.forEach((d) => upsertNode(d, false));
+    recomputeLinks();
+  };
+
+  const clearAll = () => {
+    nodesRef.current = [];
+    byIdRef.current = new Map();
+    linksRef.current = [];
+    flashRef.current = [];
+  };
+
+  // ---------- draw loop ----------
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    const haloDot = makeHalo('rgba(232,87,26,0.33)');
+    const haloFace = makeHalo('rgba(232,185,35,0.28)');
+    let bg = null;
+    let raf;
+    let last = null;
+
+    const resize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      dims.current = { w: window.innerWidth, h: window.innerHeight };
+      const { w, h } = dims.current;
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+      canvas.style.width = `${w}px`;
+      canvas.style.height = `${h}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      bg = ctx.createRadialGradient(w / 2, h * 0.35, 0, w / 2, h * 0.35, Math.max(w, h) * 0.85);
+      bg.addColorStop(0, '#1a1410');
+      bg.addColorStop(0.6, '#111016');
+      bg.addColorStop(1, '#07080b');
+      starsRef.current = Array.from({ length: Math.round((w * h) / 11000) }, () => ({
+        x: Math.random() * w,
+        y: Math.random() * h,
+        r: Math.random() * 1.3 + 0.3,
+        tw: Math.random() * Math.PI * 2,
+        sp: 0.4 + Math.random() * 1.2,
+      }));
+      setWidth(w);
+    };
+    resize();
+    window.addEventListener('resize', resize);
+
+    const CELL = 46;
+    const MIN_DIST = 46;
+
+    const draw = (ts) => {
+      const { w, h } = dims.current;
+      const now = performance.now();
+      const dt = Math.min(last ? (ts - last) / 1000 : 0.016, 0.05);
+      last = ts;
+      const nodes = nodesRef.current;
+      const wall = rightWall();
+      const top = LED_TOP_BAR + 18;
+      const big = nodes.length > 300;
+
+      // --- motion: wander + jitter, grid-based repulsion, damping, bounce ---
+      for (const n of nodes) {
+        n.vx += (Math.random() - 0.5) * 30 * dt;
+        n.vy += (Math.random() - 0.5) * 30 * dt;
+      }
+      const grid = new Map();
+      nodes.forEach((n, i) => {
+        n._i = i;
+        const k = `${(n.x / CELL) | 0},${(n.y / CELL) | 0}`;
+        (grid.get(k) || grid.set(k, []).get(k)).push(n);
+      });
+      for (const a of nodes) {
+        const cx = (a.x / CELL) | 0;
+        const cy = (a.y / CELL) | 0;
+        for (let gx = cx - 1; gx <= cx + 1; gx++) {
+          for (let gy = cy - 1; gy <= cy + 1; gy++) {
+            const cell = grid.get(`${gx},${gy}`);
+            if (!cell) continue;
+            for (const b of cell) {
+              if (b._i <= a._i) continue;
+              const dx = b.x - a.x;
+              const dy = b.y - a.y;
+              const d2 = dx * dx + dy * dy;
+              if (d2 < MIN_DIST * MIN_DIST && d2 > 0.01) {
+                const d = Math.sqrt(d2);
+                const push = (MIN_DIST - d) * 1.6 * dt;
+                const nx = dx / d;
+                const ny = dy / d;
+                a.vx -= nx * push;
+                a.vy -= ny * push;
+                b.vx += nx * push;
+                b.vy += ny * push;
+              }
+            }
+          }
+        }
+      }
+      for (const n of nodes) {
+        n.vx *= Math.pow(0.4, dt);
+        n.vy *= Math.pow(0.4, dt);
+        const sp = Math.hypot(n.vx, n.vy);
+        if (sp > 0.01 && sp < 28) {
+          n.vx *= 28 / sp;
+          n.vy *= 28 / sp;
+        } else if (sp > 85) {
+          n.vx = (n.vx / sp) * 85;
+          n.vy = (n.vy / sp) * 85;
+        }
+        n.x += n.vx * dt;
+        n.y += n.vy * dt;
+        const r = 16;
+        if (n.x < r) {
+          n.x = r;
+          n.vx = Math.abs(n.vx);
+        }
+        if (n.x > wall - r) {
+          n.x = wall - r;
+          n.vx = -Math.abs(n.vx);
+        }
+        if (n.y < top + r) {
+          n.y = top + r;
+          n.vy = Math.abs(n.vy);
+        }
+        if (n.y > h - r) {
+          n.y = h - r;
+          n.vy = -Math.abs(n.vy);
+        }
+      }
+
+      // --- background + stars ---
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, w, h);
+      for (const s of starsRef.current) {
+        const tw = 0.35 + 0.65 * Math.abs(Math.sin((ts / 1000) * s.sp + s.tw));
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(245,240,232,${0.12 * tw})`;
+        ctx.fill();
+      }
+
+      // --- persistent links (similar profiles) ---
+      ctx.lineWidth = 0.8;
+      for (const { a, b, s } of linksRef.current) {
+        const alpha = Math.min(0.42, 0.14 + (s - LINK_MIN_SHARED) * 0.1);
+        ctx.strokeStyle = `rgba(232,185,35,${alpha})`;
+        const mx = (a.x + b.x) / 2;
+        const my = (a.y + b.y) / 2;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.quadraticCurveTo(mx - dy * 0.08, my + dx * 0.08, b.x, b.y);
+        ctx.stroke();
+      }
+
+      // --- flash links (new arrival connecting) ---
+      flashRef.current = flashRef.current.filter((f) => now - f.bornAt < 1600);
+      for (const { a, b, bornAt } of flashRef.current) {
+        const fade = 1 - (now - bornAt) / 1600;
+        ctx.strokeStyle = `rgba(255,180,80,${fade * 0.85})`;
+        ctx.lineWidth = 1.6 + fade * 1.6;
+        ctx.shadowColor = 'rgba(255,150,60,0.8)';
+        ctx.shadowBlur = 8 * fade;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+      }
+
+      // --- nodes ---
+      const showAllLabels = nodes.length <= LABEL_LIMIT;
+      ctx.font = "500 11.5px Inter, system-ui, sans-serif";
+      ctx.textAlign = 'left';
+      for (const n of nodes) {
+        const age = now - n.bornAt;
+        const entry = Math.min(1, age / 600);
+        const pulsing = now < n.pulseUntil;
+        const pulseAmt = pulsing ? 1 + 0.6 * ((n.pulseUntil - now) / 1400) : 1;
+        const face = !!n.img;
+        const base = face ? (big ? 10 : 13) : big ? 5 : 6.5;
+        const r = base * pulseAmt * entry;
+        if (r <= 0.2) continue;
+
+        // arrival ripple
+        if (age < 1600) {
+          const t = age / 1600;
+          ctx.beginPath();
+          ctx.arc(n.x, n.y, base + t * 44, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(232,185,35,${0.75 * (1 - t)})`;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+
+        const halo = r * 4.5;
+        ctx.drawImage(face ? haloFace : haloDot, n.x - halo, n.y - halo, halo * 2, halo * 2);
+
+        if (face) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
+          ctx.clip();
+          ctx.drawImage(n.img, n.x - r, n.y - r, r * 2, r * 2);
+          ctx.restore();
+          ctx.beginPath();
+          ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
+          ctx.strokeStyle = pulsing ? 'rgba(255,200,90,1)' : 'rgba(232,185,35,0.85)';
+          ctx.lineWidth = pulsing ? 2.5 : 1.5;
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
+          ctx.fillStyle = '#e8571a';
+          ctx.fill();
+          ctx.beginPath();
+          ctx.arc(n.x - r * 0.28, n.y - r * 0.28, r * 0.35, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(255,255,255,0.55)';
+          ctx.fill();
+        }
+
+        if (showAllLabels || age < NEW_LABEL_MS) {
+          const fresh = age < NEW_LABEL_MS ? 1 - Math.max(0, age - NEW_LABEL_MS + 1500) / 1500 : 0;
+          const alpha = showAllLabels ? 0.55 * entry : 0.8 * fresh;
+          if (alpha > 0.02) {
+            ctx.fillStyle = `rgba(245,240,232,${alpha})`;
+            const lx = n.x + r + 6;
+            ctx.fillText(ledTruncate(ctx, n.name, Math.max(40, wall - lx - 8)), lx, n.y + 4);
+          }
+        }
+      }
+
+      raf = requestAnimationFrame(draw);
+    };
+    raf = requestAnimationFrame(draw);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', resize);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ---------- realtime ----------
   useEffect(() => {
     const socket = getSocket();
     const hello = () => {
       setOnline(true);
       socket.emit('display:hello', {}, (res) => {
+        if (!res) return;
         setStats(res.stats);
         setConfig(res.config);
-        field.current?.seed(res.ids);
+        clearAll();
+        (res.nodes || []).forEach((d) => upsertNode(d, false));
+        recomputeLinks();
       });
     };
     const onStats = (s) => setStats(s);
-    const onJoined = ({ id }) => field.current?.add(id);
+    const onJoined = (d) => {
+      const n = upsertNode(d, true);
+      flashFrom(n);
+      scheduleLinks();
+    };
+    const onNode = (d) => {
+      const exists = byIdRef.current.has(d.id);
+      upsertNode(d, !exists);
+      scheduleLinks();
+    };
+    const onNodes = (list) => replaceAll(list);
+    const onRemoved = ({ id }) => removeNode(id);
     const onConfig = (c) => setConfig(c);
     const onEvent = (event) => setConfig((c) => (c ? { ...c, event } : c));
-    const onReset = () => field.current?.clear();
+    const onReset = () => {
+      clearAll();
+      setStats((s) => ({ ...s, joined: 0, selfies: 0 }));
+    };
     const onDisconnect = () => setOnline(false);
     socket.on('connect', hello);
     socket.on('disconnect', onDisconnect);
     socket.on('stats', onStats);
     socket.on('joined', onJoined);
+    socket.on('node', onNode);
+    socket.on('nodes', onNodes);
+    socket.on('node:removed', onRemoved);
     socket.on('config', onConfig);
     socket.on('event', onEvent);
     socket.on('reset', onReset);
@@ -1066,50 +1391,123 @@ function LedApp() {
       socket.off('disconnect', onDisconnect);
       socket.off('stats', onStats);
       socket.off('joined', onJoined);
+      socket.off('node', onNode);
+      socket.off('nodes', onNodes);
+      socket.off('node:removed', onRemoved);
       socket.off('config', onConfig);
       socket.off('event', onEvent);
       socket.off('reset', onReset);
     };
-  }, [field]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ---------- full screen + keys ----------
+  useEffect(() => {
+    const sync = () => setFullscreen(!!document.fullscreenElement);
+    const onKey = (e) => {
+      if (e.key === 'f' || e.key === 'F') toggleFullscreen();
+      if (e.key === 'q' || e.key === 'Q') setQrOpen((o) => !o);
+    };
+    document.addEventListener('fullscreenchange', sync);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('fullscreenchange', sync);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  function toggleFullscreen() {
+    try {
+      const p = document.fullscreenElement
+        ? document.exitFullscreen()
+        : document.documentElement.requestFullscreen();
+      if (p && p.catch) p.catch(() => {});
+    } catch {
+      /* not supported */
+    }
+  }
 
   const joinUrl = config?.joinUrl || `${window.location.origin}/`;
   const displayUrl = joinUrl.replace(/^https?:\/\//, '').replace(/\/$/, '');
-  const joinOpen = config?.event?.joinOpen;
-
-  const goFullscreen = () => {
-    document.documentElement.requestFullscreen?.().catch(() => {});
-  };
+  const joinOpen = !!config?.event?.joinOpen;
+  const qrW = qrPanelWidth(width);
+  const taps = config?.profileQuestions?.length || 5;
+  const compact = width < 1500;
 
   return (
-    <div className="led">
-      <div className="glow" />
+    <div className="led-root">
       <canvas ref={canvasRef} className="led-canvas" />
-      <div className="led-join">
-        <div className="led-left">
-          <img src="/logo.png" alt="Carnelian" className="led-logo" />
-          <div className="led-kicker">{config?.eventSubtitle}</div>
-          <div className="led-title">{config?.eventName || 'MADE OF US'}</div>
-          <div className="led-count">
-            <span className="led-count-num">{joined}</span>
-            <span className="led-count-label">people have joined</span>
-          </div>
-          <div className="led-steps">
-            <span>Scan</span>
-            <span>Answer {config?.profileQuestions?.length || 5} quick taps</span>
-            <span>Take a selfie</span>
+
+      <header className="led-bar">
+        <div className="led-bar-left">
+          <img src="/logo.png" alt="Carnelian" className="led-bar-logo" />
+          <div className="led-bar-titles">
+            <span className="led-bar-title">{config?.eventName || 'MADE OF US'}</span>
+            {config?.eventSubtitle && <span className="led-bar-sub">{config.eventSubtitle}</span>}
           </div>
         </div>
-        <div className="led-right">
-          <div className={`led-qr ${joinOpen ? '' : 'dim'}`}>
-            <QRCodeSVG value={joinUrl} size={720} level="M" marginSize={2} />
-          </div>
-          <div className="led-url">{joinOpen ? displayUrl : 'Joining opens shortly'}</div>
+        <div className="led-bar-center">
+          <span className="led-num">{stats.joined}</span>
+          <span className="led-num-label">joined</span>
+          <span className="led-sep" />
+          <span className="led-num gold">{stats.selfies}</span>
+          <span className="led-num-label">faces</span>
         </div>
-      </div>
+        <div className="led-bar-right">
+          {!compact && <span className="led-tag">Convey Meaning. Create Significance.</span>}
+          <button className={`led-pill ${qrOpen ? 'on' : ''}`} onClick={() => setQrOpen((o) => !o)}>
+            <QrCode size={15} aria-hidden /> {qrOpen ? 'Hide QR' : 'QR code'}
+          </button>
+          <button className={`led-pill ${fullscreen ? 'on' : ''}`} onClick={toggleFullscreen} title="Full screen (F)">
+            {fullscreen ? <Minimize size={15} aria-hidden /> : <Maximize size={15} aria-hidden />}
+            {!compact && (fullscreen ? 'Exit full screen' : 'Full screen')}
+          </button>
+        </div>
+      </header>
+
+      {qrOpen && (
+        <aside className="led-qr-panel" style={{ width: qrW }}>
+          <div className="led-qr-label">{joinOpen ? 'Scan to join' : 'Joining opens shortly'}</div>
+          <div className={`led-qr-card ${joinOpen ? '' : 'dim'}`}>
+            <QRCodeSVG value={joinUrl} size={qrW - 84} bgColor="#fdfaf5" fgColor="#14100c" level="M" />
+          </div>
+          <div className="led-qr-url">{displayUrl}</div>
+          <div className="led-steps-list">
+            <div className="led-step">
+              <span className="led-step-icon">
+                <Smartphone size={16} aria-hidden />
+              </span>
+              Scan with your phone camera
+            </div>
+            <div className="led-step">
+              <span className="led-step-icon">
+                <Check size={16} aria-hidden />
+              </span>
+              Answer {taps} quick taps
+            </div>
+            <div className="led-step">
+              <span className="led-step-icon">
+                <Camera size={16} aria-hidden />
+              </span>
+              Take a selfie
+            </div>
+          </div>
+          <div className="led-bigcount">
+            <span className="led-bigcount-num">{stats.joined}</span>
+            <span className="led-bigcount-label">people are part of the picture</span>
+          </div>
+        </aside>
+      )}
+
+      {stats.joined === 0 && (
+        <div className="led-empty" style={{ right: qrOpen ? qrW : 0 }}>
+          <div className="led-empty-kicker">{config?.eventSubtitle}</div>
+          <div className="led-empty-title">{joinOpen ? 'Scan the code to join' : 'Joining opens shortly'}</div>
+          <div className="led-empty-sub">Every person who joins appears here.</div>
+        </div>
+      )}
+
       {!online && <div className="led-offline">Reconnecting</div>}
-      <button className="led-fs" onClick={goFullscreen} aria-label="Full screen">
-        <Maximize size={18} />
-      </button>
     </div>
   );
 }
@@ -2291,146 +2689,260 @@ textarea {
 
 /* ============================== LED ============================== */
 
-.led {
+.led-root {
   position: fixed;
   inset: 0;
-  background: radial-gradient(ellipse at 30% 30%, #1a1410 0%, var(--charcoal) 60%);
-  color: var(--cream);
   overflow: hidden;
+  background: #07080b;
+  color: var(--cream);
+  font-family: var(--font);
 }
 .led-canvas {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+  top: 0;
+  left: 0;
   z-index: 0;
 }
-.led-join {
-  position: relative;
-  z-index: 1;
-  height: 100%;
-  display: grid;
-  grid-template-columns: 1.15fr 1fr;
+
+.led-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 64px;
+  z-index: 15;
+  display: flex;
   align-items: center;
-  gap: 4vw;
-  padding: 6vh 6vw;
+  justify-content: space-between;
+  padding: 0 28px;
+  background: #0d0e12;
+  border-bottom: 2px solid var(--carnelian-bright);
 }
-.led-logo {
-  height: 7vw;
-  width: 7vw;
-  object-fit: contain;
-  margin-bottom: 3vh;
-  filter: drop-shadow(0 0 30px rgba(193, 68, 14, 0.45));
+.led-bar-left,
+.led-bar-right {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
-.led-kicker {
-  font-size: 2vw;
-  font-weight: 700;
-  color: var(--gold);
-  letter-spacing: 0.04em;
+.led-bar-right {
+  justify-content: flex-end;
+  gap: 14px;
 }
-.led-title {
+.led-bar-logo {
+  height: 40px;
+}
+.led-bar-titles {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+}
+.led-bar-title {
   font-family: var(--display);
-  font-size: 6.2vw;
   font-weight: 800;
-  white-space: nowrap;
-  letter-spacing: 0.02em;
-  line-height: 1;
-  margin: 1vh 0 5vh;
+  font-size: 17px;
+  letter-spacing: 0.08em;
 }
-.led-count {
+.led-bar-sub {
+  font-size: 12px;
+  color: rgba(245, 240, 232, 0.5);
+}
+.led-bar-center {
+  flex: 1;
   display: flex;
   align-items: baseline;
-  gap: 1.4vw;
-}
-.led-count-num {
+  justify-content: center;
+  gap: 6px;
   font-family: var(--display);
-  font-size: 8.5vw;
-  font-weight: 800;
+  font-weight: 700;
+}
+.led-num {
+  color: var(--carnelian-bright);
+  font-size: 19px;
   font-variant-numeric: tabular-nums;
+}
+.led-num.gold {
+  color: var(--gold);
+}
+.led-num-label {
+  color: rgba(245, 240, 232, 0.55);
+  font-size: 15px;
+}
+.led-sep {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: rgba(245, 240, 232, 0.3);
+  margin: 0 8px;
+  align-self: center;
+}
+.led-tag {
+  font-size: 11.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(245, 240, 232, 0.4);
+  white-space: nowrap;
+}
+.led-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--cream);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.led-pill.on {
+  border-color: var(--carnelian-bright);
+  background: rgba(232, 87, 26, 0.18);
+}
+
+.led-qr-panel {
+  position: absolute;
+  top: 66px;
+  right: 0;
+  bottom: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 24px;
+  background: rgba(13, 14, 18, 0.94);
+  border-left: 1px solid rgba(232, 87, 26, 0.4);
+  backdrop-filter: blur(10px);
+  animation: rise 0.5s ease-out both;
+}
+.led-qr-label {
+  font-size: 13px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: rgba(232, 185, 35, 0.9);
+  font-weight: 700;
+}
+.led-qr-card {
+  padding: 16px;
+  border-radius: 18px;
+  background: #fdfaf5;
+  box-shadow: 0 0 50px rgba(232, 185, 35, 0.25);
+  transition: opacity 0.4s, box-shadow 0.4s;
+}
+.led-qr-card svg {
+  display: block;
+}
+.led-qr-card.dim {
+  opacity: 0.15;
+  box-shadow: none;
+}
+.led-qr-url {
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: 16px;
+  color: rgba(245, 240, 232, 0.8);
+  text-align: center;
+  word-break: break-all;
+}
+.led-steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  max-width: 340px;
+}
+.led-step {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 15px;
+  color: rgba(245, 240, 232, 0.8);
+}
+.led-step-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(193, 68, 14, 0.15);
+  border: 1px solid rgba(193, 68, 14, 0.35);
+  color: var(--carnelian-bright);
+  flex: none;
+}
+.led-bigcount {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-top: 6px;
+}
+.led-bigcount-num {
+  font-family: var(--display);
+  font-weight: 800;
+  font-size: 64px;
   line-height: 1;
+  font-variant-numeric: tabular-nums;
   background: linear-gradient(135deg, var(--gold-bright), var(--carnelian-bright));
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
 }
-.led-count-label {
-  font-size: 2.3vw;
-  font-weight: 600;
-  color: rgba(245, 240, 232, 0.75);
+.led-bigcount-label {
+  font-size: 13px;
+  color: rgba(245, 240, 232, 0.55);
+  margin-top: 6px;
 }
-.led-steps {
-  display: flex;
-  gap: 1.2vw;
-  margin-top: 5vh;
-  flex-wrap: wrap;
-}
-.led-steps span {
-  font-size: 1.6vw;
-  font-weight: 600;
-  padding: 0.8vh 1.4vw;
-  border: 1.5px solid rgba(232, 87, 26, 0.5);
-  background: rgba(193, 68, 14, 0.12);
-  border-radius: 999px;
-  color: var(--cream);
-}
-.led-right {
+
+.led-empty {
+  position: absolute;
+  top: 64px;
+  left: 0;
+  bottom: 0;
+  z-index: 5;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2.5vh;
+  justify-content: center;
+  text-align: center;
+  pointer-events: none;
+  animation: rise 0.6s ease-out both;
 }
-.led-qr {
-  background: #fff;
-  border-radius: 2vw;
-  padding: 1.6vw;
-  width: min(36vw, 72vh);
-  box-shadow: 0 0 80px rgba(232, 87, 26, 0.35);
-  transition: opacity 0.4s;
+.led-empty-kicker {
+  font-size: 14px;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: rgba(232, 185, 35, 0.8);
+  font-weight: 600;
+  margin-bottom: 14px;
 }
-.led-qr svg {
-  width: 100%;
-  height: auto;
-  display: block;
-}
-.led-qr.dim {
-  opacity: 0.15;
-  box-shadow: none;
-}
-.led-url {
+.led-empty-title {
   font-family: var(--display);
-  font-size: 2.1vw;
-  font-weight: 700;
-  letter-spacing: 0.02em;
+  font-weight: 800;
+  font-size: clamp(36px, 5vw, 84px);
+  letter-spacing: -0.02em;
+  text-shadow: 0 0 60px rgba(232, 87, 26, 0.5);
 }
+.led-empty-sub {
+  margin-top: 12px;
+  font-size: 18px;
+  color: rgba(245, 240, 232, 0.55);
+}
+
 .led-offline {
   position: absolute;
-  top: 2vh;
+  top: 78px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 2;
+  z-index: 20;
   background: var(--carnelian);
-  padding: 0.6vh 1.4vw;
+  padding: 6px 16px;
   border-radius: 999px;
   font-weight: 700;
-}
-.led-fs {
-  position: absolute;
-  right: 1.2vw;
-  bottom: 1.2vw;
-  z-index: 2;
-  background: rgba(255, 255, 255, 0.06);
-  border: 0;
-  color: rgba(255, 255, 255, 0.45);
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-:fullscreen .led-fs {
-  display: none;
+  font-size: 13px;
 }
 
 /* ============================== CONSOLE ============================== */
